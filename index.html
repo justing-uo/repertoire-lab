@@ -437,24 +437,28 @@ function renderBoard() {
   frag.appendChild(svg);
   boardEl.replaceChildren(frag);
 }
-// Click a piece then a square, or drag the piece to the square.
-let downSq = null, suppressClickUntil = 0;
+// Click a piece then a square, or drag the piece to the square. Handled on press/release by
+// square name (not by element), so a board redraw between press and release (engine arrows)
+// can't swallow the click.
+let downSq = null;
+function sqAt(x, y) { const el = document.elementFromPoint(x, y), b = el && el.closest && el.closest("#board .sq"); return b ? b.dataset.sq : null; }
 boardEl.addEventListener("pointerdown", e => {
-  const b = e.target.closest(".sq"); downSq = b ? b.dataset.sq : null;
+  if (e.button !== 0) return;
+  downSq = sqAt(e.clientX, e.clientY);
 });
-boardEl.addEventListener("pointerup", e => {
+window.addEventListener("pointerup", e => {
   const from = downSq; downSq = null;
   if (!from) return;
-  const el = document.elementFromPoint(e.clientX, e.clientY), b = el && el.closest(".sq");
-  if (!b || b.dataset.sq === from) return;               // a plain click: handled below
-  const g = curGame(), p = g.get(from);
-  suppressClickUntil = Date.now() + 400;
-  if (p && p.color === g.turn()) { st.sel = from; onSquare(b.dataset.sq); }
+  const to = sqAt(e.clientX, e.clientY);
+  if (!to) return;
+  if (to === from) { onSquare(to); return; }               // a click
+  const g = curGame(), p = g.get(from);                    // a drag
+  if (p && p.color === g.turn()) { st.sel = from; onSquare(to); }
 });
+// Keyboard (Enter/Space on a focused square) arrives as a click with detail 0.
 boardEl.addEventListener("click", e => {
-  if (Date.now() < suppressClickUntil) return;
-  const b = e.target.closest(".sq"); if (!b) return;
-  onSquare(b.dataset.sq);
+  if (e.detail !== 0) return;
+  const b = e.target.closest(".sq"); if (b) onSquare(b.dataset.sq);
 });
 function onSquare(sq) {
   const g = curGame();
