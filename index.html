@@ -47,7 +47,7 @@ h2 { font: 600 12px var(--font-ui); text-transform: uppercase; letter-spacing: .
 /* board */
 .boardcol { display: grid; gap: 10px; min-width: 0; }
 .board { position: relative; width: 100%; max-width: 560px; aspect-ratio: 1; display: grid; grid-template: repeat(8, 1fr) / repeat(8, 1fr);
-  border-radius: 4px; overflow: hidden; box-shadow: 0 1px 0 var(--line), 0 8px 24px rgba(0,0,0,.12); user-select: none; touch-action: manipulation; }
+  border-radius: 4px; overflow: hidden; box-shadow: 0 1px 0 var(--line), 0 8px 24px rgba(0,0,0,.12); user-select: none; touch-action: none; }
 .sq { position: relative; border: 0; padding: 0; margin: 0; cursor: pointer; display: grid; place-items: center; font-family: var(--piece); line-height: 1; }
 .sq.l { background: var(--sq-light); } .sq.d { background: var(--sq-dark); }
 .sq.last::before, .sq.sel::before { content: ""; position: absolute; inset: 0; background: var(--hl-last); }
@@ -93,6 +93,7 @@ svg.arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-ev
 .chip.me { background: var(--mine-soft); color: var(--mine); }
 .chip.sf { background: var(--sf-soft); color: var(--sf); }
 .chip.main { border: 1px solid var(--line); color: var(--muted); }
+.moves .mrow:has(.chip.me) .san { color: var(--mine); }
 .mrow .acts { display: flex; gap: 4px; }
 .mrow .acts button { border: 1px solid transparent; background: transparent; color: var(--muted); border-radius: 6px; padding: 3px 7px; cursor: pointer; font: 500 13px var(--font-ui); }
 .mrow .acts button:hover { border-color: var(--line); color: var(--ink); }
@@ -434,7 +435,22 @@ function renderBoard() {
   frag.appendChild(svg);
   boardEl.replaceChildren(frag);
 }
+// Click a piece then a square, or drag the piece to the square.
+let downSq = null, suppressClickUntil = 0;
+boardEl.addEventListener("pointerdown", e => {
+  const b = e.target.closest(".sq"); downSq = b ? b.dataset.sq : null;
+});
+boardEl.addEventListener("pointerup", e => {
+  const from = downSq; downSq = null;
+  if (!from) return;
+  const el = document.elementFromPoint(e.clientX, e.clientY), b = el && el.closest(".sq");
+  if (!b || b.dataset.sq === from) return;               // a plain click: handled below
+  const g = curGame(), p = g.get(from);
+  suppressClickUntil = Date.now() + 400;
+  if (p && p.color === g.turn()) { st.sel = from; onSquare(b.dataset.sq); }
+});
 boardEl.addEventListener("click", e => {
+  if (Date.now() < suppressClickUntil) return;
   const b = e.target.closest(".sq"); if (!b) return;
   onSquare(b.dataset.sq);
 });
@@ -491,7 +507,8 @@ function fmtEval(cp) {
 function renderMoves() {
   const fen = buildGame.fen(), key = keyOf(fen), side = st.side;
   const mine = buildGame.turn() === side;
-  $("hereTitle").textContent = mine ? "Your move here" : "Opponent replies you've prepared";
+  const repName = side === "w" ? "White" : "Black";
+  $("hereTitle").textContent = mine ? "Your move here (" + repName + " repertoire, one move)" : "Opponent replies you've prepared (" + repName + " repertoire)";
   const list = $("moves"); list.replaceChildren();
   const dev = deviation();
   if (dev) {
@@ -501,7 +518,8 @@ function renderMoves() {
     const b = document.createElement("button"); b.className = "btn"; b.style.marginTop = "8px";
     if (dev.mine && dev.have.length) {
       const f = after(dev.fen, dev.have[0]), cnt = f ? subtreeSize(side, f) : 0;
-      t.textContent = "Exploring, not saved. At " + num + " your repertoire plays " + dev.have[0] + "; this line plays " + dev.played + ".";
+      t.textContent = "Exploring, not saved. In your " + (side === "w" ? "White" : "Black") + " repertoire, " + num + " is your move and you play " + dev.have[0] +
+        " there (one move per position); this line plays " + dev.played + ". To prepare for " + dev.played + " as the opponent's move, switch to the " + (side === "w" ? "Black" : "White") + " repertoire.";
       b.textContent = "Replace " + dev.have[0] + " with " + dev.played;
       b.onclick = () => {
         if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = cnt ? "Delete " + dev.have[0] + " and " + cnt + " positions after it?" : "Confirm"; b.classList.add("danger"); return; }
@@ -532,8 +550,9 @@ function renderMoves() {
     const s = document.createElement("span"); s.className = "san"; s.textContent = san;
     if (mine) s.style.color = "var(--mine)";
     const meta = document.createElement("span"); meta.className = "meta";
-    const c = document.createElement("span"); c.className = "chip " + (info.s === "sf" ? "sf" : "me"); c.textContent = info.s === "sf" ? "Stockfish" : "Yours";
-    meta.appendChild(c);
+    const who = document.createElement("span"); who.className = "chip " + (mine ? "me" : "main"); who.textContent = mine ? "Your move" : "Opponent";
+    meta.appendChild(who);
+    if (info.s === "sf") { const c = document.createElement("span"); c.className = "chip sf"; c.textContent = "From Stockfish"; meta.appendChild(c); }
     if (idx === 0 && moves.length > 1) { const m = document.createElement("span"); m.className = "chip main"; m.textContent = "Main"; meta.appendChild(m); }
     if (info.e != null) { const e = document.createElement("span"); e.textContent = fmtEval(info.e); e.style.fontFamily = "var(--font-mono)"; meta.appendChild(e); }
     const nAfter = (() => { const f = after(fen, san); return f ? subtreeSize(side, f) : 0; })();
@@ -620,9 +639,17 @@ const engine = {
     if (!this.current) return;
     await new Promise(r => { const c = this.current; const prev = c.done; c.done = x => { prev(x); r(); }; this.send("stop"); });
   },
-  async analyse(fen, depth, multipv, onUpdate) {
-    await this.readyWait;
-    await this.stop();
+  // One search at a time: a new request stops the running one, and a request that is
+  // superseded while it waits resolves with no lines.
+  lock: Promise.resolve(), gen: 0,
+  analyse(fen, depth, multipv, onUpdate) {
+    const gen = ++this.gen;
+    if (this.current) this.send("stop");
+    const p = this.lock.then(() => this.readyWait).then(() => gen === this.gen ? this._run(fen, depth, multipv, onUpdate) : []);
+    this.lock = p.catch(() => {});
+    return p;
+  },
+  _run(fen, depth, multipv, onUpdate) {
     const turn = fen.split(" ")[1];
     return new Promise(res => {
       const lines = [];
@@ -659,7 +686,7 @@ async function liveAnalyse() {
   const box = $("engLines");
   arrows = [];
   if (!$("engOn").checked || st.mode !== "build" || engine.failed || xRunning || buildGame.game_over()) {
-    box.replaceChildren(); if (engine.ready && !xRunning) await engine.stop(); renderBoard(); return;
+    box.replaceChildren(); if (engine.ready && !xRunning) { engine.gen++; await engine.stop(); } renderBoard(); return;
   }
   await engine.readyWait;
   if (token !== liveToken) return;
@@ -759,7 +786,7 @@ async function autoExpand() {
   }
 }
 $("xRun").addEventListener("click", autoExpand);
-$("xStop").addEventListener("click", () => { xRunning = false; engine.stop(); });
+$("xStop").addEventListener("click", () => { xRunning = false; engine.gen++; engine.stop(); });
 
 // ---------- training ----------
 const session = { right: 0, total: 0 };
@@ -779,7 +806,7 @@ const trainer = {
   start() {
     this.startFen = buildGame.fen();
     this.g = new Chess(this.startFen); this.active = true; this.failedHere = false;
-    st.mode = "train"; st.sel = null; liveToken++; engine.ready && engine.stop(); arrows = [];
+    st.mode = "train"; st.sel = null; liveToken++; engine.gen++; engine.ready && engine.stop(); arrows = [];
     $("tStart").hidden = true; $("tStop").hidden = false; $("tHint").hidden = false; $("tNext").hidden = true;
     this.feedback("Your move.", "");
     render();
