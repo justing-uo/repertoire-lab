@@ -272,7 +272,8 @@ function after(fen, san) { const g = new Chess(fen); return g.move(san) ? g.fen(
 const store = { db: null, uid: null, ready: false, chain: {}, timers: {}, failed: false };
 function setStatus(text, ok) { const s = $("saveStatus"); s.className = "status" + (ok ? " db" : ""); s.lastChild.textContent = text; }
 function pack(kind, side) { const o = kind === "rep" ? reps[side] : train[side]; return { v: 1, entries: Object.entries(o), updated: Date.now() }; }
-function unpack(body) { const o = {}; for (const [k, v] of (body && body.entries) || []) o[k] = v; return o; }
+// Deep copy: documents from the account store arrive frozen, and the page edits these objects in place.
+function unpack(body) { const o = {}; for (const [k, v] of (body && body.entries) || []) o[k] = JSON.parse(JSON.stringify(v)); return o; }
 function save(kind, side) {
   ls.set(kind + "-" + side, pack(kind, side));
   const id = kind + "-" + side;
