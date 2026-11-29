@@ -180,7 +180,7 @@ textarea { width: 100%; font: 13px/1.5 var(--font-mono); border: 1px solid var(-
         </div>
         <div>
           <h2>Auto-expand with Stockfish</h2>
-          <p class="small muted" style="margin:0 0 10px">From this position: on your turn, add Stockfish's best move (or follow the moves you already chose); on the opponent's turn, add their best replies within the margin. Repeats for the number of plies.</p>
+          <p class="small muted" style="margin:0 0 10px">From this position: on your turn, follow your move, or add Stockfish's best if you have none. On the opponent's turn, follow up to "Replies to prepare" replies: yours first, then Stockfish's best within the margin. Repeats for the number of plies.</p>
           <div class="grid4">
             <label class="f">Plies deep<input id="xPlies" type="number" min="1" max="20" value="6"></label>
             <label class="f">Replies to prepare<input id="xReplies" type="number" min="1" max="5" value="2"></label>
@@ -836,14 +836,18 @@ async function autoExpand() {
       }
       moves = moves.slice(0, 1);
     } else {
-      const lines = await analyse(fen, K); if (!xRunning || !lines.length) return;
-      const best = lines[0].stm;
-      for (const l of lines) {
-        if (best - l.stm > margin) continue;
-        const san = uciToSan(fen, l.pv[0]);
-        if (san && addMove(side, fen, san, { s: "sf", e: l.white })) { added++; save("rep", side); }
+      // Follow at most K replies: the ones you already prepared first (main first); ask Stockfish only if there are fewer than K.
+      if (moves.length < K) {
+        const lines = await analyse(fen, K); if (!xRunning || !lines.length) return;
+        const best = lines[0].stm;
+        for (const l of lines) {
+          if (movesAt(side, key).length >= K) break;
+          if (best - l.stm > margin) continue;
+          const san = uciToSan(fen, l.pv[0]);
+          if (san && addMove(side, fen, san, { s: "sf", e: l.white })) { added++; save("rep", side); }
+        }
       }
-      moves = movesAt(side, key);
+      moves = movesAt(side, key).slice(0, K);
     }
     prog(); if (keyOf(buildGame.fen()) === key) renderMoves();
     for (const san of moves) { const f = after(fen, san); if (f) await rec(f, left - 1); if (!xRunning) return; }
