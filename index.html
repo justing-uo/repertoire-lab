@@ -528,8 +528,10 @@ function renderMoves() {
         " there (one move per position); this line plays " + dev.played + ". To prepare for " + dev.played + " as the opponent's move, switch to the " + (side === "w" ? "Black" : "White") + " repertoire.";
       b.textContent = "Replace " + dev.have[0] + " with " + dev.played;
       b.onclick = () => {
-        if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = cnt ? "Delete " + dev.have[0] + " and " + cnt + " positions after it?" : "Confirm"; b.classList.add("danger"); return; }
-        replaceMine(side, dev.fen, dev.played, { s: "me" }); recordLine(dev.i + 1); render();
+        const snap = snapshot(side);
+        replaceMine(side, dev.fen, dev.played, { s: "me" }); recordLine(dev.i + 1);
+        showUndo("Replaced " + dev.have[0] + (cnt ? " (and " + cnt + " positions after it)" : "") + " with " + dev.played + ".", snap);
+        render();
       };
     } else {
       t.textContent = "Exploring, not saved. " + num + " " + dev.played + " isn't in your repertoire.";
@@ -569,7 +571,7 @@ function renderMoves() {
     del.title = "Delete this move and everything after it (you can undo)";
     del.onclick = ev => {
       ev.stopPropagation();
-      const snap = { side, rep: JSON.stringify(reps[side]), train: JSON.stringify(train[side]) };
+      const snap = snapshot(side);
       removeMove(side, key, san);
       showUndo("Deleted " + san + (nAfter ? " and " + nAfter + " position" + (nAfter > 1 ? "s" : "") + " after it" : "") + ".", snap);
       render();
@@ -585,7 +587,9 @@ function renderMoves() {
   if (document.activeElement !== note) note.value = (reps[side][key] && reps[side][key]["#"]) || "";
 }
 let undoTimer;
+const snapshot = side => ({ side, rep: JSON.stringify(reps[side]), train: JSON.stringify(train[side]) });
 function showUndo(text, snap) {
+  if (tab !== "build") setTab("build");
   const u = $("undo");
   u.replaceChildren();
   const t = document.createElement("span"); t.textContent = text;
@@ -733,7 +737,7 @@ async function liveAnalyse() {
   const token = ++liveToken;
   const fen = buildGame.fen();
   const box = $("engLines");
-  arrows = [];
+  arrows = []; box.replaceChildren(); lastEngine = null;
   if (!$("engOn").checked || st.mode !== "build" || engine.failed || xRunning || buildGame.game_over()) {
     box.replaceChildren(); if (engine.ready && !xRunning) { engine.gen++; await engine.stop(); } renderBoard(); return;
   }
@@ -744,31 +748,48 @@ async function liveAnalyse() {
     drawEngineLines(fen, lines);
   });
 }
+// Rows are updated in place (not rebuilt) on every engine update, so their buttons stay
+// clickable while the analysis runs.
+let lastEngine = null;
+function engineAdd(d) {
+  const side = st.side, key = keyOf(d.fen), san = d.sans[0];
+  if (!san || keyOf(buildGame.fen()) !== key || deviation()) return;
+  const mineHere = isMine(side, d.fen) && movesAt(side, key)[0];
+  if (reps[side][key] && reps[side][key][san]) return;
+  if (mineHere) {
+    const snap = snapshot(side);
+    replaceMine(side, d.fen, san, { s: "sf", e: d.l.white });
+    showUndo("Replaced " + mineHere + " with " + san + ".", snap);
+  } else if (addMove(side, d.fen, san, { s: "sf", e: d.l.white })) save("rep", side);
+  renderMoves(); if (lastEngine) drawEngineLines(lastEngine.fen, lastEngine.lines);
+}
 function drawEngineLines(fen, lines) {
-  const box = $("engLines"); box.replaceChildren();
-  const side = st.side, key = keyOf(fen);
-  lines.forEach(l => {
-    const row = document.createElement("div"); row.className = "eline";
-    const ev = document.createElement("span"); ev.className = "ev"; ev.textContent = fmtEval(l.white);
-    const pv = document.createElement("span"); pv.className = "pv";
+  lastEngine = { fen, lines };
+  const box = $("engLines");
+  const side = st.side, key = keyOf(fen), offRep = !!deviation();
+  while (box.children.length > lines.length) box.lastChild.remove();
+  lines.forEach((l, i) => {
+    let row = box.children[i];
+    if (!row) {
+      row = document.createElement("div"); row.className = "eline";
+      const ev = document.createElement("span"); ev.className = "ev";
+      const pv = document.createElement("span"); pv.className = "pv";
+      pv.append(document.createElement("b"), document.createTextNode(""));
+      const add = document.createElement("button");
+      add.addEventListener("click", () => engineAdd(row._d));
+      row.append(ev, pv, add); box.appendChild(row);
+    }
     const sans = pvSan(fen, l.pv, 10);
-    const first = document.createElement("b"); first.textContent = sans[0] || ""; pv.appendChild(first);
-    pv.appendChild(document.createTextNode(" " + sans.slice(1).join(" ")));
-    const add = document.createElement("button");
+    row._d = { fen, l, sans };
+    const [ev, pv, add] = row.children;
+    ev.textContent = fmtEval(l.white);
+    pv.firstChild.textContent = sans[0] || "";
+    pv.lastChild.textContent = " " + sans.slice(1).join(" ");
     const inRep = sans[0] && reps[side][key] && reps[side][key][sans[0]];
     const mineHere = isMine(side, fen) && movesAt(side, key)[0];
-    const offRep = !!deviation();
-    add.textContent = inRep ? "In repertoire" : offRep ? "Off repertoire" : mineHere ? "Replace with " + sans[0] : "+ Add " + (sans[0] || "");
+    const label = inRep ? "In repertoire" : offRep ? "Off repertoire" : mineHere ? "Replace with " + sans[0] : "+ Add " + (sans[0] || "");
+    if (add.textContent !== label) add.textContent = label;
     add.disabled = !!inRep || !sans[0] || offRep;
-    add.onclick = () => {
-      if (mineHere) {
-        if (!add.dataset.armed) { add.dataset.armed = "1"; add.textContent = "Replace " + mineHere + "?"; return; }
-        replaceMine(side, fen, sans[0], { s: "sf", e: l.white });
-      } else if (addMove(side, fen, sans[0], { s: "sf", e: l.white })) save("rep", side);
-      renderMoves(); drawEngineLines(fen, lines);
-    };
-    row.append(ev, pv, add);
-    box.appendChild(row);
   });
   const d = lines[0] ? lines[0].depth : 0;
   $("engStatus").textContent = engine.name + " · depth " + d;
@@ -1016,13 +1037,10 @@ $("exampleBtn").addEventListener("click", () => {
   render();
 });
 $("clearBtn").addEventListener("click", () => {
-  const b = $("clearBtn");
-  if (b.dataset.armed) {
-    reps[st.side] = {}; train[st.side] = {}; save("rep", st.side); save("train", st.side);
-    delete b.dataset.armed; $("clearMsg").textContent = "Cleared."; render(); return;
-  }
-  b.dataset.armed = "1"; b.textContent = "Click again to delete every move";
-  setTimeout(() => { delete b.dataset.armed; b.textContent = "Clear " + (st.side === "w" ? "White" : "Black") + " repertoire"; }, 3500);
+  const side = st.side, snap = snapshot(side);
+  reps[side] = {}; train[side] = {}; save("rep", side); save("train", side);
+  st.line = []; setPly(0);
+  showUndo("Cleared your " + (side === "w" ? "White" : "Black") + " repertoire.", snap);
 });
 function updateSize() {
   const bytes = JSON.stringify(pack("rep", st.side)).length;
@@ -1064,7 +1082,7 @@ function render() {
   $("sideW").setAttribute("aria-pressed", String(st.side === "w"));
   $("sideB").setAttribute("aria-pressed", String(st.side === "b"));
   $("importBtn").textContent = "Add to " + sideName + " repertoire";
-  if (!$("clearBtn").dataset.armed) $("clearBtn").textContent = "Clear " + sideName + " repertoire";
+  $("clearBtn").textContent = "Clear " + sideName + " repertoire";
   renderBoard(); renderLine();
   if (tab === "build") renderMoves();
   if (tab === "train") renderTrainStats();
