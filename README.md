@@ -6,7 +6,7 @@ A single-page chess opening trainer: build White and Black repertoires on a boar
 
 ## Features
 
-- **Build** – play moves on the board to add them. On your turn a move is your repertoire choice; on the opponent's turn it's a reply you've prepared. Mark a main move, delete a move with everything after it, keep notes per position.
+- **Build** – play moves on the board to add them. You keep exactly one move per position; prepare as many opponent replies as you like. Playing a different move of yours explores it without saving, with a Replace option. Delete a move with everything after it; keep notes per position.
 - **Stockfish** – live analysis (top 3 lines, best-move arrow) with one-click "Add".
 - **Auto-expand** – from the current position: on your turn add Stockfish's best move (or follow your existing choices); on the opponent's turn add their best replies within a centipawn margin. Settings: plies, replies, margin, engine depth.
 - **Train** – the opponent plays your prepared replies (favouring lines with positions due for review); you find your move. Misses come back the same day, hits after 1, 3, 7, 16, 35 days.

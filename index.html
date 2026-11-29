@@ -161,7 +161,7 @@ textarea { width: 100%; font: 13px/1.5 var(--font-mono); border: 1px solid var(-
         <div>
           <h2 id="hereTitle">In your repertoire from here</h2>
           <div class="moves" id="moves"></div>
-          <p class="small muted" id="recordHint" style="margin:8px 0 0">Play a move on the board to add it. Your moves are amber, opponent replies you prepared are listed the same way; Stockfish-added moves are marked.</p>
+          <p class="small muted" id="recordHint" style="margin:8px 0 0">Play a move on the board to add it. You keep exactly one move per position; prepare as many opponent replies as you like. Playing a different move of yours explores it without saving, with an option to replace.</p>
         </div>
         <div>
           <h2>Notes on this position</h2>
@@ -287,7 +287,7 @@ function persist(kind, side) {
       .catch(e => setStatus(e && e.code === "quota_exceeded" ? "Storage full; saved in this browser only" : "Couldn't sync; saved in this browser", false)));
 }
 async function initStore() {
-  for (const s of ["w", "b"]) { reps[s] = unpack(ls.get("rep-" + s)); train[s] = unpack(ls.get("train-" + s)); }
+  for (const s of ["w", "b"]) { reps[s] = unpack(ls.get("rep-" + s)); train[s] = unpack(ls.get("train-" + s)); if (normalize(s)) { ls.set("rep-" + s, pack("rep", s)); ls.set("train-" + s, pack("train", s)); } }
   render();
   setStatus("Saved in this browser", false);
   try {
@@ -306,6 +306,7 @@ async function initStore() {
       if (snap.exists) { any = true; const o = unpack(snap.data()); if (kind === "rep") reps[side] = o; else train[side] = o; ls.set(ids[i], snap.data()); }
     });
     store.ready = true;
+    for (const s of ["w", "b"]) if (normalize(s)) { save("rep", s); save("train", s); }
     if (!any) for (const id of ids) { const [k, s] = id.split("-"); if (Object.keys(k === "rep" ? reps[s] : train[s]).length) persist(k, s); }
     setStatus("Saved to your Claude account", true);
     render();
@@ -336,6 +337,46 @@ function gc(side) {
   const keep = reachable(side);
   for (const k of Object.keys(reps[side])) if (!keep.has(k)) delete reps[side][k];
   for (const k of Object.keys(train[side])) if (!keep.has(k)) delete train[side][k];
+}
+// One move of yours per position (the user's rule): your move in a position replaces any other.
+const isMine = (side, fen) => fen.split(" ")[1] === side;
+function replaceMine(side, fen, san, meta) {
+  const key = keyOf(fen), node = reps[side][key] || (reps[side][key] = {});
+  for (const k of movesAt(side, key)) if (k !== san) delete node[k];
+  addMove(side, fen, san, meta);
+  gc(side); save("rep", side); save("train", side);
+}
+// Keep only the first move of yours in each position; returns true if anything changed.
+function normalize(side) {
+  let changed = false;
+  for (const [key, node] of Object.entries(reps[side])) {
+    if (key.split(" ")[1] !== side) continue;
+    const ms = movesAt(side, key);
+    for (const k of ms.slice(1)) { delete node[k]; changed = true; }
+  }
+  if (changed) gc(side);
+  return changed;
+}
+// First move of the current line that isn't in the repertoire, if any.
+function deviation() {
+  const g = new Chess();
+  for (let i = 0; i < st.ply; i++) {
+    const fen = g.fen(), have = movesAt(st.side, keyOf(fen));
+    if (!have.includes(st.line[i])) return { i, fen, played: st.line[i], mine: isMine(st.side, fen), have };
+    g.move(st.line[i]);
+  }
+  return null;
+}
+// Save the rest of the current line (from ply `from`) into the repertoire, keeping one move of yours per position.
+function recordLine(from) {
+  const g = gameAt(from);
+  for (let i = from; i < st.ply; i++) {
+    const fen = g.fen(), have = movesAt(st.side, keyOf(fen)), san = st.line[i];
+    if (isMine(st.side, fen) && have.length && !have.includes(san)) break;
+    addMove(st.side, fen, san, { s: "me" });
+    g.move(san);
+  }
+  save("rep", st.side);
 }
 function removeMove(side, key, san) {
   if (reps[side][key]) delete reps[side][key][san];
@@ -412,7 +453,10 @@ function playMove(mv) {
   if (st.mode === "train") return trainer.userMove(mv);
   const fen = buildGame.fen();
   const g = new Chess(fen); const m = g.move(mv); if (!m) return;
-  if (addMove(st.side, fen, m.san, { s: "me" })) save("rep", st.side);
+  const have = movesAt(st.side, keyOf(fen));
+  const conflict = isMine(st.side, fen) && have.length && !have.includes(m.san);
+  // Off the repertoire (an earlier move isn't saved) or a second move of yours: explore without saving.
+  if (!deviation() && !conflict && addMove(st.side, fen, m.san, { s: "me" })) save("rep", st.side);
   pushSan(m.san);
 }
 function pushSan(san) {
@@ -449,6 +493,29 @@ function renderMoves() {
   const mine = buildGame.turn() === side;
   $("hereTitle").textContent = mine ? "Your move here" : "Opponent replies you've prepared";
   const list = $("moves"); list.replaceChildren();
+  const dev = deviation();
+  if (dev) {
+    const d = document.createElement("div"); d.className = "empty"; d.style.borderColor = "var(--mine)";
+    const n = Math.floor(dev.i / 2) + 1, num = n + (dev.i % 2 ? "..." : ".");
+    const t = document.createElement("div");
+    const b = document.createElement("button"); b.className = "btn"; b.style.marginTop = "8px";
+    if (dev.mine && dev.have.length) {
+      const f = after(dev.fen, dev.have[0]), cnt = f ? subtreeSize(side, f) : 0;
+      t.textContent = "Exploring, not saved. At " + num + " your repertoire plays " + dev.have[0] + "; this line plays " + dev.played + ".";
+      b.textContent = "Replace " + dev.have[0] + " with " + dev.played;
+      b.onclick = () => {
+        if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = cnt ? "Delete " + dev.have[0] + " and " + cnt + " positions after it?" : "Confirm"; b.classList.add("danger"); return; }
+        replaceMine(side, dev.fen, dev.played, { s: "me" }); recordLine(dev.i + 1); render();
+      };
+    } else {
+      t.textContent = "Exploring, not saved. " + num + " " + dev.played + " isn't in your repertoire.";
+      b.textContent = "Add this line to my repertoire";
+      b.onclick = () => { recordLine(dev.i); render(); };
+    }
+    d.append(t, b); list.appendChild(d);
+    const note = $("note"); if (document.activeElement !== note) note.value = "";
+    return;
+  }
   const moves = movesAt(side, key);
   if (!moves.length) {
     const d = document.createElement("div"); d.className = "empty";
@@ -597,9 +664,17 @@ function drawEngineLines(fen, lines) {
     pv.appendChild(document.createTextNode(" " + sans.slice(1).join(" ")));
     const add = document.createElement("button");
     const inRep = sans[0] && reps[side][key] && reps[side][key][sans[0]];
-    add.textContent = inRep ? "In repertoire" : "+ Add " + (sans[0] || "");
-    add.disabled = !!inRep || !sans[0];
-    add.onclick = () => { if (addMove(side, fen, sans[0], { s: "sf", e: l.white })) { save("rep", side); renderMoves(); drawEngineLines(fen, lines); } };
+    const mineHere = isMine(side, fen) && movesAt(side, key)[0];
+    const offRep = !!deviation();
+    add.textContent = inRep ? "In repertoire" : offRep ? "Off repertoire" : mineHere ? "Replace with " + sans[0] : "+ Add " + (sans[0] || "");
+    add.disabled = !!inRep || !sans[0] || offRep;
+    add.onclick = () => {
+      if (mineHere) {
+        if (!add.dataset.armed) { add.dataset.armed = "1"; add.textContent = "Replace " + mineHere + "?"; return; }
+        replaceMine(side, fen, sans[0], { s: "sf", e: l.white });
+      } else if (addMove(side, fen, sans[0], { s: "sf", e: l.white })) save("rep", side);
+      renderMoves(); drawEngineLines(fen, lines);
+    };
     row.append(ev, pv, add);
     box.appendChild(row);
   });
@@ -615,7 +690,8 @@ $("engOn").addEventListener("change", () => { prefs.eng = $("engOn").checked; ls
 let xRunning = false;
 async function autoExpand() {
   if (xRunning || engine.failed) return;
-  const num = (id, lo, hi) => Math.max(lo, Math.min(hi, parseInt($(id).value, 10) || lo));
+  if (deviation()) { $("xProg").textContent = "This position is off your repertoire. Add or replace the line first."; return; }
+  const num =(id, lo, hi) => Math.max(lo, Math.min(hi, parseInt($(id).value, 10) || lo));
   const plies = num("xPlies", 1, 20), K = num("xReplies", 1, 5), margin = num("xMargin", 0, 500), depth = num("xDepth", 6, 24);
   Object.assign(prefs, { xPlies: plies, xReplies: K, xMargin: margin, xDepth: depth }); ls.set("prefs", prefs);
   xRunning = true; liveToken++; $("engLines").replaceChildren(); arrows = []; renderBoard();
@@ -644,6 +720,7 @@ async function autoExpand() {
         if (addMove(side, fen, san, { s: "sf", e: lines[0].white })) { added++; save("rep", side); }
         moves = [san];
       }
+      moves = moves.slice(0, 1);
     } else {
       const lines = await analyse(fen, K); if (!xRunning || !lines.length) return;
       const best = lines[0].stm;
@@ -800,7 +877,7 @@ function exportPgn(side) {
 function importPgn(text, side) {
   text = text.replace(/^\s*\[[^\]]*\]\s*$/gm, " ");
   const tokens = text.match(/\{[^}]*\}|;[^\n]*|\(|\)|\$\d+|\d+\.(?:\.\.)?|1-0|0-1|1\/2-1\/2|\*|[^\s(){};]+/g) || [];
-  let cur = START, prev = START, added = 0, bad = 0;
+  let cur = START, prev = START, added = 0, bad = 0, skipped = 0;
   const stack = [];
   for (let tok of tokens) {
     if (tok === "(") { stack.push([cur, prev]); cur = prev; continue; }
@@ -815,10 +892,13 @@ function importPgn(text, side) {
     if (!tok) continue;
     const g = new Chess(cur); const m = g.move(tok, { sloppy: true });
     if (!m) { bad++; continue; }
-    if (addMove(side, cur, m.san, { s: "me" })) added++;
+    const have = movesAt(side, keyOf(cur));
+    if (isMine(side, cur) && have.length && !have.includes(m.san)) skipped++;   // you already have a move here; its continuation is dropped by gc
+    else if (addMove(side, cur, m.san, { s: "me" })) added++;
     prev = cur; cur = g.fen();
   }
-  return { added, bad };
+  gc(side);
+  return { added, bad, skipped };
 }
 $("copyPgn").addEventListener("click", () => {
   const t = $("pgnOut");
@@ -828,12 +908,15 @@ $("copyPgn").addEventListener("click", () => {
 $("importBtn").addEventListener("click", () => {
   const side = st.side, r = importPgn($("pgnIn").value, side);
   save("rep", side);
-  $("importMsg").textContent = r.added + " moves added" + (r.bad ? ", " + r.bad + " couldn't be read (illegal or unknown moves)" : "") + ".";
+  save("train", side);
+  $("importMsg").textContent = r.added + " moves added" +
+    (r.skipped ? ", " + r.skipped + " of your moves skipped because you already play something else there" : "") +
+    (r.bad ? ", " + r.bad + " couldn't be read (illegal or unknown moves)" : "") + ".";
   render();
 });
 const EXAMPLES = {
   w: "1. e4 e5 (1... c5 2. Nf3 d6 (2... Nc6 3. d4 cxd4 4. Nxd4) 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3) (1... e6 2. d4 d5 3. Nc3) 2. Nf3 Nc6 (2... Nf6 3. Nxe5 d6 4. Nf3 Nxe4 5. d4) 3. Bc4 Bc5 (3... Nf6 4. d3) 4. c3 Nf6 5. d3 *",
-  b: "1. e4 e5 2. Nf3 Nc6 3. Bb5 (3. Bc4 Nf6 4. d3 Be7) a6 4. Ba4 Nf6 5. O-O Be7 (1. d4 Nf6 2. c4 e6 3. Nc3 (3. Nf3 d5) Bb4) (1. c4 e5 2. Nc3 Nf6) *",
+  b: "1. e4 (1. d4 Nf6 2. c4 e6 3. Nc3 (3. Nf3 d5) 3... Bb4) (1. c4 e5 2. Nc3 Nf6) 1... e5 2. Nf3 Nc6 3. Bb5 (3. Bc4 Nf6 4. d3 Be7) 3... a6 4. Ba4 Nf6 5. O-O Be7 *",
 };
 $("exampleBtn").addEventListener("click", () => {
   const r = importPgn(EXAMPLES[st.side], st.side); save("rep", st.side);
