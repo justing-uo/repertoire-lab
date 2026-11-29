@@ -172,7 +172,7 @@ textarea { width: 100%; font: 13px/1.5 var(--font-mono); border: 1px solid var(-
             <h2 style="margin:0">Stockfish</h2>
             <label class="toggle"><input type="checkbox" id="engOn" checked> Analyse live</label>
           </div>
-          <div class="small muted" id="engStatus">Loading Stockfish 10…</div>
+          <div class="small muted" id="engStatus">Loading Stockfish…</div>
           <div id="engLines"></div>
         </div>
         <div>
@@ -182,7 +182,7 @@ textarea { width: 100%; font: 13px/1.5 var(--font-mono); border: 1px solid var(-
             <label class="f">Plies deep<input id="xPlies" type="number" min="1" max="20" value="6"></label>
             <label class="f">Replies to prepare<input id="xReplies" type="number" min="1" max="5" value="2"></label>
             <label class="f">Within (cp)<input id="xMargin" type="number" min="0" max="500" value="40"></label>
-            <label class="f">Engine depth<input id="xDepth" type="number" min="6" max="24" value="14"></label>
+            <label class="f">Engine depth<input id="xDepth" type="number" min="6" max="24" value="16"></label>
           </div>
           <div class="row" style="margin-top:10px">
             <button class="btn primary" id="xRun">Expand from this position</button>
@@ -256,7 +256,7 @@ const ls = {
 // ---------- state ----------
 const reps = { w: {}, b: {} };      // side -> positionKey -> { san: {s:'me'|'sf', e?:cpWhite, t}, '#': note }
 const train = { w: {}, b: {} };     // side -> positionKey -> { box, due }
-const prefs = Object.assign({ side: "w", flip: false, eng: true, xPlies: 6, xReplies: 2, xMargin: 40, xDepth: 14 }, ls.get("prefs") || {});
+const prefs = Object.assign({ side: "w", flip: false, eng: true, xPlies: 6, xReplies: 2, xMargin: 40, xDepth: 16 }, ls.get("prefs") || {});
 const st = { side: prefs.side, line: [], ply: 0, sel: null, mode: "build", flip: prefs.flip };
 
 const movesAt = (side, key) => Object.keys(reps[side][key] || {}).filter(k => k !== "#");
@@ -580,24 +580,40 @@ $("note").addEventListener("input", () => {
 });
 
 // ---------- Stockfish ----------
+// Stockfish 18 lite (NNUE, WebAssembly, shipped beside the page in engine/), else Stockfish 10 (asm.js from cdnjs).
+const ENGINES = [
+  { name: "Stockfish 18", loading: "Loading Stockfish 18 (7 MB, cached after the first time)…", timeout: 45000,
+    make: () => new Worker("engine/stockfish-18-lite-single.js") },
+  { name: "Stockfish 10", loading: "Loading Stockfish 10…", timeout: 30000,
+    make: () => new Worker(URL.createObjectURL(new Blob(["importScripts(" + JSON.stringify(SF_URL) + ");"], { type: "application/javascript" }))) },
+];
 const engine = {
-  w: null, ready: false, listener: null, current: null, failed: false,
+  w: null, ready: false, listener: null, current: null, failed: false, idx: -1, name: "Stockfish",
   init() {
+    this.readyWait = new Promise(res => { this._ready = res; });
+    this.next();
+  },
+  next() {
+    if (this.ready) return;
+    clearTimeout(this.failTimer);
+    if (this.w) { try { this.w.terminate(); } catch {} this.w = null; }
+    const spec = ENGINES[++this.idx];
+    if (!spec) return this.fail();
+    this.name = spec.name;
+    $("engStatus").textContent = spec.loading;
     try {
-      const src = "importScripts(" + JSON.stringify(SF_URL) + ");";
-      this.w = new Worker(URL.createObjectURL(new Blob([src], { type: "application/javascript" })));
+      this.w = spec.make();
       this.w.onmessage = e => this.onLine(String(e.data));
-      this.w.onerror = () => this.fail();
-      this.readyWait = new Promise(res => { this._ready = res; });
+      this.w.onerror = () => { if (!this.ready) this.next(); };
       this.send("uci");
-      this.failTimer = setTimeout(() => { if (!this.ready) this.fail(); }, 30000);
-    } catch (e) { this.fail(); }
+      this.failTimer = setTimeout(() => this.next(), spec.timeout);
+    } catch (e) { this.next(); }
   },
   fail() { this.failed = true; $("engStatus").textContent = "Stockfish couldn't start in this browser. Building and training still work."; $("xRun").disabled = true; },
   send(s) { this.w && this.w.postMessage(s); },
   onLine(line) {
     if (line === "uciok") { this.send("setoption name Hash value 32"); this.send("isready"); return; }
-    if (line === "readyok" && !this.ready) { this.ready = true; clearTimeout(this.failTimer); $("engStatus").textContent = "Stockfish 10 ready"; this._ready(); return; }
+    if (line === "readyok" && !this.ready) { this.ready = true; clearTimeout(this.failTimer); $("engStatus").textContent = this.name + " ready"; this._ready(); return; }
     if (this.listener) this.listener(line);
   },
   async stop() {
@@ -679,7 +695,7 @@ function drawEngineLines(fen, lines) {
     box.appendChild(row);
   });
   const d = lines[0] ? lines[0].depth : 0;
-  $("engStatus").textContent = "Stockfish 10 · depth " + d;
+  $("engStatus").textContent = engine.name + " · depth " + d;
   const best = lines[0] && lines[0].pv[0];
   const newArrows = best ? [{ from: best.slice(0, 2), to: best.slice(2, 4), kind: "sf" }] : [];
   if (JSON.stringify(newArrows) !== JSON.stringify(arrows)) { arrows = newArrows; renderBoard(); }

@@ -15,5 +15,6 @@ A single-page chess opening trainer: build White and Black repertoires on a boar
 ## Notes
 
 - Your repertoire is saved in your browser's local storage (export a PGN as a backup).
-- The engine is Stockfish 10 (asm.js) running in the browser; chess rules from chess.js 0.10.3. Both load from cdnjs.
+- The engine is Stockfish 18 (lite NNUE, single-threaded WebAssembly), shipped in `engine/` (GPLv3, see `engine/README.md`). If it can't start (e.g. when `index.html` is opened straight from disk rather than served), the page falls back to Stockfish 10 from cdnjs. Chess rules: chess.js 0.10.3 from cdnjs.
+- To run it locally with Stockfish 18, serve the folder: `python3 -m http.server` and open http://localhost:8000.
 - Opponent replies are chosen by engine strength, not popularity. Promotions always make a queen.
