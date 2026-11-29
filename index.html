@@ -198,10 +198,10 @@ textarea { width: 100%; font: 13px/1.5 var(--font-mono); border: 1px solid var(-
       <div class="tabpane" id="paneTrain" hidden>
         <div class="stats">
           <div class="stat"><b id="stKnow">0</b><span>positions to know</span></div>
-          <div class="stat"><b id="stDue">0</b><span>due now (from here)</span></div>
+          <div class="stat"><b id="stDue">0</b><span>lines from here</span></div>
           <div class="stat"><b id="stSession">0 / 0</b><span>right this session</span></div>
         </div>
-        <div class="feedback" id="feedback">Training starts from the position on the board. The opponent plays one of the replies you prepared; you play your repertoire move. Positions you miss come back sooner.</div>
+        <div class="feedback" id="feedback">Training picks one of your lines at random, starting from the position on the board, and plays it to the end. The opponent plays your prepared replies; you play your repertoire move. Every line is equally likely.</div>
         <div class="row">
           <button class="btn primary" id="tStart">Train from this position</button>
           <button class="btn" id="tHint" hidden>Show my move</button>
@@ -871,6 +871,17 @@ function dueCount(side, fen, now, memo, stack) {
   for (const san of moves) { const f = after(fen, san); if (f) n += dueCount(side, f, now, memo, stack); }
   stack.delete(key); memo.set(key, n); return n;
 }
+// Number of distinct line endings reachable from fen in the repertoire.
+function lineCount(side, fen, memo, stack) {
+  const key = keyOf(fen);
+  if (memo.has(key)) return memo.get(key);
+  if (stack.has(key)) return 1;
+  stack.add(key);
+  const moves = movesAt(side, key); let n = 0;
+  for (const san of moves) { const f = after(fen, san); if (f) n += lineCount(side, f, memo, stack); }
+  if (!n) n = 1;
+  stack.delete(key); memo.set(key, n); return n;
+}
 function knowCount(side) { return Object.keys(reps[side]).filter(k => k.split(" ")[1] === side && movesAt(side, k).length).length; }
 const trainer = {
   active: false, g: null, busy: false, failedHere: false, startFen: START,
@@ -903,19 +914,15 @@ const trainer = {
   opponent() {
     const fen = this.g.fen(), replies = movesAt(st.side, keyOf(fen));
     if (this.g.game_over() || !replies.length) return this.end("End of your prepared line. " + session.right + " / " + session.total + " right this session.");
-    const now = Date.now(), memo = new Map();
-    const w = replies.map(san => { const f = after(fen, san); return (f ? dueCount(st.side, f, now, memo, new Set()) : 0) + 0.25; });
+    // Pick a complete line uniformly at random: weight each reply by the number of lines below it.
+    const memo = new Map();
+    const w = replies.map(san => { const f = after(fen, san); return f ? lineCount(st.side, f, memo, new Set()) : 1; });
     let r = Math.random() * w.reduce((a, b) => a + b, 0), pick = replies[0];
     for (let i = 0; i < replies.length; i++) { r -= w[i]; if (r <= 0) { pick = replies[i]; break; } }
     this.busy = true;
     setTimeout(() => { if (!this.g) return; this.g.move(pick); this.busy = false; this.checkMine(); }, 450);
   },
-  grade(key, ok) {
-    const t = train[st.side][key] || { box: 0, due: 0 };
-    if (ok) { t.box = Math.min(t.box + 1, BOX_DAYS.length - 1); t.due = Date.now() + BOX_DAYS[t.box] * DAY; }
-    else { t.box = 0; t.due = Date.now(); }
-    train[st.side][key] = t; save("train", st.side);
-  },
+  grade() {},   // lines are chosen at random (user's choice); no review schedule is kept
   userMove(mv) {
     const fen = this.g.fen(), key = keyOf(fen);
     const test = new Chess(fen); const m = test.move(mv); if (!m) return;
@@ -953,7 +960,7 @@ $("tNext").onclick = () => trainer.start();
 function renderTrainStats() {
   const side = st.side;
   $("stKnow").textContent = knowCount(side);
-  $("stDue").textContent = dueCount(side, buildGame.fen(), Date.now(), new Map(), new Set());
+  $("stDue").textContent = movesAt(side, keyOf(buildGame.fen())).length ? lineCount(side, buildGame.fen(), new Map(), new Set()) : 0;
   $("stSession").textContent = session.right + " / " + session.total;
 }
 
