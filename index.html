@@ -98,6 +98,7 @@ svg.arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-ev
 .mrow .acts button { border: 1px solid transparent; background: transparent; color: var(--muted); border-radius: 6px; padding: 3px 7px; cursor: pointer; font: 500 13px var(--font-ui); }
 .mrow .acts button:hover { border-color: var(--line); color: var(--ink); }
 .mrow .acts button.armed { color: var(--bad); border-color: var(--bad); }
+.undo { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; margin-bottom: 8px; border-radius: 8px; background: var(--mine-soft); color: var(--ink); font-size: 14px; }
 .empty { border: 1px dashed var(--line); border-radius: 8px; padding: 14px; color: var(--muted); font-size: 14px; }
 .eng { display: grid; gap: 6px; }
 .eline { display: grid; grid-template-columns: 62px 1fr auto; gap: 10px; align-items: baseline; font: 13px/1.5 var(--font-mono); padding: 5px 0; border-bottom: 1px solid var(--line); }
@@ -161,6 +162,7 @@ textarea { width: 100%; font: 13px/1.5 var(--font-mono); border: 1px solid var(-
       <div class="tabpane" id="paneBuild">
         <div>
           <h2 id="hereTitle">In your repertoire from here</h2>
+          <div class="undo" id="undo" role="status" hidden></div>
           <div class="moves" id="moves"></div>
           <p class="small muted" id="recordHint" style="margin:8px 0 0">Play a move on the board to add it. You keep exactly one move per position; prepare as many opponent replies as you like. Playing a different move of yours explores it without saving, with an option to replace.</p>
         </div>
@@ -560,12 +562,13 @@ function renderMoves() {
     const acts = document.createElement("span"); acts.className = "acts";
     if (idx > 0) { const up = document.createElement("button"); up.textContent = "Make main"; up.title = "Put this move first"; up.onclick = ev => { ev.stopPropagation(); makeMain(side, key, san); render(); }; acts.appendChild(up); }
     const del = document.createElement("button"); del.textContent = "Delete";
-    del.title = "Delete this move and everything after it";
+    del.title = "Delete this move and everything after it (you can undo)";
     del.onclick = ev => {
       ev.stopPropagation();
-      if (del.classList.contains("armed")) { removeMove(side, key, san); render(); return; }
-      del.classList.add("armed"); del.textContent = nAfter ? "Delete " + (nAfter + 1) + "?" : "Confirm";
-      setTimeout(() => { del.classList.remove("armed"); del.textContent = "Delete"; }, 3000);
+      const snap = { side, rep: JSON.stringify(reps[side]), train: JSON.stringify(train[side]) };
+      removeMove(side, key, san);
+      showUndo("Deleted " + san + (nAfter ? " and " + nAfter + " position" + (nAfter > 1 ? "s" : "") + " after it" : "") + ".", snap);
+      render();
     };
     acts.appendChild(del);
     row.append(s, meta, acts);
@@ -576,6 +579,20 @@ function renderMoves() {
   });
   const note = $("note");
   if (document.activeElement !== note) note.value = (reps[side][key] && reps[side][key]["#"]) || "";
+}
+let undoTimer;
+function showUndo(text, snap) {
+  const u = $("undo");
+  u.replaceChildren();
+  const t = document.createElement("span"); t.textContent = text;
+  const b = document.createElement("button"); b.className = "btn"; b.textContent = "Undo";
+  b.onclick = () => {
+    reps[snap.side] = JSON.parse(snap.rep); train[snap.side] = JSON.parse(snap.train);
+    save("rep", snap.side); save("train", snap.side);
+    u.hidden = true; render();
+  };
+  u.append(t, b); u.hidden = false;
+  clearTimeout(undoTimer); undoTimer = setTimeout(() => { u.hidden = true; }, 10000);
 }
 function subtreeSize(side, fen) {
   const seen = new Set(), stack = [fen]; let n = 0;
@@ -601,9 +618,14 @@ $("note").addEventListener("input", () => {
 // ---------- Stockfish ----------
 // Stockfish 18 lite (NNUE, WebAssembly, shipped beside the page in engine/), else Stockfish 10 (asm.js from cdnjs).
 const ENGINES = [
-  { name: "Stockfish 18", loading: "Loading Stockfish 18 (7 MB, cached after the first time)…", timeout: 45000,
-    make: () => new Worker("engine/stockfish-18-lite-single.js") },
-  { name: "Stockfish 10", loading: "Loading Stockfish 10…", timeout: 30000,
+  { name: "Stockfish 18", loading: "Loading Stockfish 18 (7 MB, cached after the first time)…", timeout: 25000,
+    // Absolute URLs, and the .wasm address passed explicitly (the engine otherwise derives it from its own URL).
+    make: () => {
+      const js = new URL("engine/stockfish-18-lite-single.js", document.baseURI).href;
+      const wasm = new URL("engine/stockfish-18-lite-single.wasm", document.baseURI).href;
+      return new Worker(js + "#" + encodeURIComponent(wasm));
+    } },
+  { name: "Stockfish 10", loading: "Loading Stockfish 10…", timeout: 20000,
     make: () => new Worker(URL.createObjectURL(new Blob(["importScripts(" + JSON.stringify(SF_URL) + ");"], { type: "application/javascript" }))) },
 ];
 const engine = {
@@ -612,8 +634,10 @@ const engine = {
     this.readyWait = new Promise(res => { this._ready = res; });
     this.next();
   },
-  next() {
+  why: [],
+  next(reason) {
     if (this.ready) return;
+    if (this.idx >= 0) this.why.push(ENGINES[this.idx].name + ": " + (reason || "no answer"));
     clearTimeout(this.failTimer);
     if (this.w) { try { this.w.terminate(); } catch {} this.w = null; }
     const spec = ENGINES[++this.idx];
@@ -623,12 +647,33 @@ const engine = {
     try {
       this.w = spec.make();
       this.w.onmessage = e => this.onLine(String(e.data));
-      this.w.onerror = () => { if (!this.ready) this.next(); };
+      this.w.onerror = e => { e.preventDefault && e.preventDefault(); if (!this.ready) this.next("worker error " + (e.message || "(no message)")); };
+      this.w.onmessageerror = () => { if (!this.ready) this.next("message error"); };
       this.send("uci");
-      this.failTimer = setTimeout(() => this.next(), spec.timeout);
-    } catch (e) { this.next(); }
+      this.failTimer = setTimeout(() => this.next("timed out"), spec.timeout);
+    } catch (e) { this.next("can't create worker: " + e.message); }
   },
-  fail() { this.failed = true; $("engStatus").textContent = "Stockfish couldn't start in this browser. Building and training still work."; $("xRun").disabled = true; },
+  async fail() {
+    this.failed = true; $("xRun").disabled = true;
+    const env = ["page " + location.href.split("?")[0].slice(0, 80), "base " + document.baseURI.split("?")[0].slice(0, 80)];
+    try { await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])); env.push("wasm ok"); } catch (e) { env.push("wasm blocked: " + e.message); }
+    for (const f of ["engine/stockfish-18-lite-single.js", "engine/stockfish-18-lite-single.wasm"]) {
+      try { const r = await fetch(f); const b = await r.arrayBuffer(); env.push(f.split("/")[1] + " GET " + r.status + " " + b.byteLength + "B " + (r.headers.get("content-type") || "")); }
+      catch (e) { env.push(f + " fetch failed: " + e.message); }
+    }
+    const ping = (label, make) => new Promise(res => {
+      let w; const t = setTimeout(() => { res(label + ": no answer"); try { w.terminate(); } catch {} }, 5000);
+      try {
+        w = make();
+        w.onmessage = e => { clearTimeout(t); res(label + ": ok (" + String(e.data).slice(0, 90) + ")"); w.terminate(); };
+        w.onerror = e => { clearTimeout(t); res(label + ": error " + (e.message || "(no message)")); };
+      } catch (e) { clearTimeout(t); res(label + ": " + e.message); }
+    });
+    env.push(await ping("file worker", () => new Worker("engine/ping.js")));
+    env.push(await ping("abs file worker", () => new Worker(new URL("engine/ping.js", document.baseURI).href)));
+    env.push(await ping("data worker", () => new Worker("data:text/javascript,postMessage('hi')")));
+    $("engStatus").textContent = "Stockfish couldn't start here. Building and training still work. Details: " + this.why.concat(env).join(" · ");
+  },
   send(s) { this.w && this.w.postMessage(s); },
   onLine(line) {
     if (line === "uciok") { this.send("setoption name Hash value 32"); this.send("isready"); return; }
